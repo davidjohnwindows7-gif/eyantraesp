@@ -19,6 +19,12 @@ The gyro uses a 5 Hz low-pass filter. Each displayed rotation value averages 20 
 
 The ADXL345 shares GPIO21 (SDA) and GPIO22 (SCL) with the MPU module. Connect VCC and CS to 3V3, GND and SDO to GND, and leave INT1 and INT2 open. The sketch checks 0x53 and 0x1D and displays the ADXL345's X, Y, and Z acceleration separately.
 
+### HC-SR04 ultrasonic distance sensor
+
+With USB disconnected, wire VCC to the ESP32 board's 5V pin, GND to GND, and TRIG to GPIO25. Route ECHO through a voltage divider. Put 1 kΩ between ECHO and GPIO26, and 1.8 kΩ between GPIO26 and GND. The junction at GPIO26 receives about 3.2 V from a 5 V echo. Keep the 5 V and 3V3 rails separate. [HC-SR04 pinout and voltage divider](https://learn.adafruit.com/ultrasonic-sonar-distance-sensors/pinouts)
+
+The dashboard reports distance in centimeters when it receives an echo between 2 and 400 cm. Test against a flat target held in front of the sensor.
+
 ## Test
 
 1. Connect the ESP32 with a USB data cable. Open `eyantraesp.ino` in Arduino IDE, select **ESP32 Dev Module** and the board's serial port, then upload.

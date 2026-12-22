@@ -15,6 +15,7 @@ h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); letter-spacing: -.04em; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
 article { --accent: #85dba3; background: #182622; border: 1px solid #33463d; border-radius: 18px; padding: 24px; min-width: 0; }
 article.rain { --accent: #82caf1; }
+article.distance { --accent: #f3bd84; }
 h2 { margin: 0; font-size: 1rem; font-weight: 600; }
 .pin, footer { color: #acc3b8; font-size: .86rem; }
 .value { margin: 16px 0; font: 650 3.3rem/1 ui-monospace, monospace; color: var(--accent); }
@@ -45,6 +46,12 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10
       <h2>Rain sensor</h2><p class="pin">GPIO35</p>
       <p class="value" id="rain">—</p>
       <canvas id="rain-chart" role="img" aria-label="Recent rain sensor readings"></canvas>
+    </article>
+    <article class="distance">
+      <h2>Ultrasonic distance</h2>
+      <p class="pin">HC-SR04 · Trig GPIO25 · Echo GPIO26</p>
+      <p class="value" id="distance">—</p>
+      <p class="pin" id="distance-status">Waiting for distance readings</p>
     </article>
   </section>
   <article class="motion">
@@ -221,6 +228,12 @@ async function refresh() {
           draw(channel);
         }
         timestamp.textContent = 'Last sample ' + new Date(reading.receivedAt * 1000).toLocaleTimeString();
+        const distance = reading.distanceCm;
+        document.querySelector('#distance').textContent = distance === undefined ? '—' : distance.toFixed(1) + ' cm';
+        document.querySelector('#distance-status').textContent = distance !== undefined ? ''
+          : reading.echoUs === 0 ? 'No echo received'
+          : reading.echoUs === undefined ? 'No distance reading'
+          : 'Echo outside the distance range';
         document.querySelector('#motion-status').textContent = reading.motion
           ? reading.motion.model + ' · I²C address ' + reading.motion.address + ' · SDA GPIO21 · SCL GPIO22'
           : reading.motionStatus || 'Motion sensor unavailable';

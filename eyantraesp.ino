@@ -5,6 +5,9 @@ constexpr int rainPin = 35;
 constexpr int soilPin = 34;
 constexpr int sdaPin = 21;
 constexpr int sclPin = 22;
+constexpr int distanceTriggerPin = 25;
+constexpr int distanceEchoPin = 26;
+constexpr unsigned long distanceTimeoutUs = 26000;
 constexpr uint8_t whoAmI = 0x75;
 constexpr uint8_t powerManagement = 0x6B;
 constexpr uint8_t accelerationData = 0x3B;
@@ -118,12 +121,25 @@ uint8_t findAdxl345() {
   return 0;
 }
 
+unsigned long readEchoUs() {
+  digitalWrite(distanceTriggerPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(distanceTriggerPin, HIGH);
+  delayMicroseconds(20);  // Also meet the AJ-SR04M's trigger requirement.
+  digitalWrite(distanceTriggerPin, LOW);
+
+  return pulseIn(distanceEchoPin, HIGH, distanceTimeoutUs);
+}
+
 void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
   analogSetPinAttenuation(rainPin, ADC_11db);
   analogSetPinAttenuation(soilPin, ADC_11db);
   Wire.begin(sdaPin, sclPin, 100000);
+  pinMode(distanceTriggerPin, OUTPUT);
+  digitalWrite(distanceTriggerPin, LOW);
+  pinMode(distanceEchoPin, INPUT);
 }
 
 void loop() {
@@ -157,13 +173,20 @@ void loop() {
   }
   uint8_t adxl[6];
   if (adxlAddress && readRegisters(adxlAddress, adxlData, adxl, sizeof(adxl))) {
-    Serial.printf("\tADXL: 0x%02X\tAccel: %.3f,%.3f,%.3f\n", adxlAddress,
+    Serial.printf("\tADXL: 0x%02X\tAccel: %.3f,%.3f,%.3f", adxlAddress,
                   signedSample(adxl[1], adxl[0]) * adxlGPerCount,
                   signedSample(adxl[3], adxl[2]) * adxlGPerCount,
                   signedSample(adxl[5], adxl[4]) * adxlGPerCount);
   } else {
     adxlAddress = 0;
-    Serial.printf("\tADXL: unavailable (%s)\n", adxlStatus);
+    Serial.printf("\tADXL: unavailable (%s)", adxlStatus);
+  }
+  const unsigned long echoUs = readEchoUs();
+  const float distance = echoUs * 0.01715f;
+  if (distance >= 2 && distance <= 400) {
+    Serial.printf("\tDistance cm: %.1f\n", distance);
+  } else {
+    Serial.printf("\tDistance cm: unavailable\tEcho us: %lu\n", echoUs);
   }
   if (motionAddress == 0) {
     delay(500);

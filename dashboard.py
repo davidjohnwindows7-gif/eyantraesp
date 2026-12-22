@@ -19,6 +19,8 @@ MOTION = re.compile(
 MOTION_ERROR = re.compile(rb"MPU: unavailable \(([^)]+)\)")
 ADXL = re.compile(rb"ADXL: (0x[\dA-Fa-f]{2})\s+Accel: ([-\d.,]+)")
 ADXL_ERROR = re.compile(rb"ADXL: unavailable \(([^)]+)\)")
+DISTANCE = re.compile(rb"Distance cm: (\d+\.\d+)")
+ECHO = re.compile(rb"Echo us: (\d+)")
 PAGE = Path(__file__).with_name("dashboard.html")
 latest = {"status": "Waiting for the ESP32"}
 
@@ -78,6 +80,12 @@ def read_serial(port):
                                 adxl_error = ADXL_ERROR.search(line)
                                 if adxl_error:
                                     reading["adxlStatus"] = adxl_error[1].decode()
+                            distance = DISTANCE.search(line)
+                            if distance:
+                                reading["distanceCm"] = float(distance[1])
+                            echo = ECHO.search(line)
+                            if echo:
+                                reading["echoUs"] = int(echo[1])
                             latest = reading
             finally:
                 os.close(fd)

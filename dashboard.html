@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Sensor Monitor</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101917; color: #eff7f1; }
+body { margin: 0; }
+main { max-width: 850px; margin: auto; padding: clamp(24px, 7vw, 76px) 24px; }
+header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+h1 { margin: 0; font-size: clamp(28px, 5vw, 42px); letter-spacing: -.04em; }
+#status { color: #acc3b8; font-size: .9rem; }
+#status[data-live="true"] { color: #8ce0aa; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
+article { --accent: #85dba3; background: #182622; border: 1px solid #33463d; border-radius: 18px; padding: 24px; min-width: 0; }
+article.rain { --accent: #82caf1; }
+h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+.pin, footer { color: #acc3b8; font-size: .86rem; }
+.value { margin: 16px 0; font: 650 3.3rem/1 ui-monospace, monospace; color: var(--accent); }
+canvas { display: block; width: 100%; height: 100px; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 20px; }
+.motion { margin-top: 16px; --accent: #d9b8fb; }
+.motion table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.motion th, .motion td { padding: 10px 6px; border-bottom: 1px solid #33463d; text-align: right; }
+.motion th:first-child { text-align: left; }
+.motion td { color: var(--accent); }
+.motion figure { margin: 24px 0 0; }
+.motion figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; color: #acc3b8; font-size: .86rem; }
+.axis-key { display: flex; gap: 14px; color: #acc3b8; font-size: .86rem; }
+.axis-key span::before { content: ''; display: inline-block; width: 12px; height: 3px; margin: 0 5px 3px 0; border-radius: 2px; background: var(--axis-color); }
+.motion-chart { height: clamp(190px, 33vw, 270px); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>ESP32 Sensor Monitor</h1><span id="status" role="status">Connecting…</span></header>
+  <section class="cards">
+    <article>
+      <h2>Soil moisture</h2><p class="pin">GPIO34</p>
+      <p class="value" id="soil">—</p>
+      <canvas id="soil-chart" role="img" aria-label="Recent soil moisture readings"></canvas>
+    </article>
+    <article class="rain">
+      <h2>Rain sensor</h2><p class="pin">GPIO35</p>
+      <p class="value" id="rain">—</p>
+      <canvas id="rain-chart" role="img" aria-label="Recent rain sensor readings"></canvas>
+    </article>
+  </section>
+  <article class="motion">
+    <h2>Motion sensor</h2><p class="pin" id="motion-status">Waiting for the motion sensor</p>
+    <table>
+      <thead><tr><th scope="col">Measurement</th><th scope="col">X</th><th scope="col">Y</th><th scope="col">Z</th></tr></thead>
+      <tbody>
+        <tr id="acceleration"><th scope="row">MPU acceleration (g)</th><td>—</td><td>—</td><td>—</td></tr>
+        <tr id="gyroscope"><th scope="row">MPU rotation (°/s)</th><td>—</td><td>—</td><td>—</td></tr>
+        <tr id="adxl-acceleration"><th scope="row">ADXL345 acceleration (g)</th><td>—</td><td>—</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <p class="pin" id="adxl-status">Waiting for the ADXL345</p>
+    <div class="axis-key" aria-label="Axis legend">
+      <span style="--axis-color:#85dba3">X</span>
+      <span style="--axis-color:#82caf1">Y</span>
+      <span style="--axis-color:#f3bd84">Z</span>
+    </div>
+    <figure>
+      <figcaption>MPU acceleration over the last 30 seconds</figcaption>
+      <canvas class="motion-chart" id="mpu-acceleration-chart" role="img" aria-label="MPU acceleration in g versus time, for X, Y and Z"></canvas>
+    </figure>
+    <figure>
+      <figcaption>ADXL345 acceleration over the last 30 seconds</figcaption>
+      <canvas class="motion-chart" id="adxl-acceleration-chart" role="img" aria-label="ADXL345 acceleration in g versus time, for X, Y and Z"></canvas>
+    </figure>
+    <figure>
+      <figcaption>MPU rotation over the last 30 seconds</figcaption>
+      <canvas class="motion-chart" id="gyro-chart" role="img" aria-label="Gyroscope rate in degrees per second versus time, for X, Y and Z"></canvas>
+    </figure>
+  </article>
+  <footer><span>Raw ADC · 0–4095</span><span id="timestamp"></span></footer>
+</main>
+<script>
+const channels = ['soil', 'rain'];
+const history = {soil: [], rain: []};
+const status = document.querySelector('#status');
+const timestamp = document.querySelector('#timestamp');
+const axisColors = ['#85dba3', '#82caf1', '#f3bd84'];
+const motionWindow = 30;
+const motionCharts = {
+  mpu: {canvas: document.querySelector('#mpu-acceleration-chart'), units: 'g', samples: []},
+  adxl: {canvas: document.querySelector('#adxl-acceleration-chart'), units: 'g', samples: []},
+  gyro: {canvas: document.querySelector('#gyro-chart'), units: '°/s', samples: []},
+};
+let latestMotionTime = 0;
+let lastSequence;
+
+function draw(channel) {
+  const canvas = document.getElementById(channel + '-chart');
+  const {width, height} = canvas.getBoundingClientRect();
+  const scale = devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const context = canvas.getContext('2d');
+  context.scale(scale, scale);
+  context.strokeStyle = '#33463d';
+  for (const y of [4, height / 2, height - 4]) {
+    context.beginPath();
+    context.moveTo(0, y);
+    context.lineTo(width, y);
+    context.stroke();
+  }
+  const values = history[channel];
+  if (!values.length) return;
+  context.strokeStyle = getComputedStyle(canvas).getPropertyValue('--accent');
+  context.lineWidth = 2;
+  context.beginPath();
+  values.forEach((value, index) => {
+    const x = values.length === 1 ? 0 : index * width / (values.length - 1);
+    const y = 4 + (1 - value / 4095) * (height - 8);
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.stroke();
+}
+
+function drawMotionChart({canvas, units, samples}, peak) {
+  const {width, height} = canvas.getBoundingClientRect();
+  const scale = devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const context = canvas.getContext('2d');
+  context.scale(scale, scale);
+
+  const left = 49;
+  const right = width - 14;
+  const top = 22;
+  const bottom = height - 38;
+  const magnitude = 10 ** Math.floor(Math.log10(peak / 2));
+  const tick = ([1, 2, 5, 10].find(step => step * magnitude >= peak / 2)) * magnitude;
+  const limit = tick * 2;
+  const x = secondsAgo => right - secondsAgo / motionWindow * (right - left);
+  const y = value => bottom - (value + limit) / (2 * limit) * (bottom - top);
+
+  context.font = '12px system-ui, sans-serif';
+  context.fillStyle = '#acc3b8';
+  context.textAlign = 'right';
+  context.textBaseline = 'middle';
+  for (let step = -2; step <= 2; step++) {
+    const value = step * tick;
+    context.strokeStyle = step === 0 ? '#769285' : '#33463d';
+    context.beginPath();
+    context.moveTo(left, y(value));
+    context.lineTo(right, y(value));
+    context.stroke();
+    context.fillText(Number(value.toPrecision(3)), left - 8, y(value));
+  }
+  context.textAlign = 'center';
+  for (let seconds = 0; seconds <= motionWindow; seconds += 10) {
+    context.strokeStyle = '#33463d';
+    context.beginPath();
+    context.moveTo(x(seconds), top);
+    context.lineTo(x(seconds), bottom);
+    context.stroke();
+    context.fillText(seconds === 0 ? 'Now' : '−' + seconds, x(seconds) - (seconds === 0 ? 3 : 0), bottom + 12);
+  }
+  context.textAlign = 'left';
+  context.fillText(units, 8, 11);
+  context.textAlign = 'center';
+  context.fillText('Time (seconds)', (left + right) / 2, height - 7);
+
+  if (samples.length === 0) {
+    context.fillText('Waiting for readings', (left + right) / 2, y(0) - 14);
+    return;
+  }
+  context.lineWidth = 2;
+  axisColors.forEach((color, axis) => {
+    context.strokeStyle = color;
+    context.beginPath();
+    let previousTime;
+    for (const sample of samples) {
+      const secondsAgo = Math.max(0, latestMotionTime - sample.time);
+      const point = [x(secondsAgo), y(sample.axes[axis])];
+      if (previousTime === undefined || sample.time - previousTime > 2) context.moveTo(...point);
+      else context.lineTo(...point);
+      previousTime = sample.time;
+    }
+    context.stroke();
+    context.fillStyle = color;
+    context.beginPath();
+    const latest = samples.at(-1);
+    context.arc(x(latestMotionTime - latest.time), y(latest.axes[axis]), 3, 0, 2 * Math.PI);
+    context.fill();
+  });
+}
+
+function drawMotionCharts() {
+  const {mpu, adxl, gyro} = motionCharts;
+  const accelerationPeak = Math.max(2, ...[...mpu.samples, ...adxl.samples].flatMap(sample => sample.axes.map(Math.abs)));
+  const gyroPeak = Math.max(2, ...gyro.samples.flatMap(sample => sample.axes.map(Math.abs)));
+  drawMotionChart(mpu, accelerationPeak);
+  drawMotionChart(adxl, accelerationPeak);
+  drawMotionChart(gyro, gyroPeak);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/readings', {signal: AbortSignal.timeout(2000)});
+    if (!response.ok) throw new Error('Dashboard connection lost');
+    const reading = await response.json();
+    if (reading.status) {
+      status.textContent = reading.status;
+      status.dataset.live = 'false';
+    } else {
+      status.textContent = 'Live over USB';
+      status.dataset.live = 'true';
+      if (reading.sequence !== lastSequence) {
+        lastSequence = reading.sequence;
+        for (const channel of channels) {
+          document.getElementById(channel).textContent = reading[channel];
+          history[channel].push(reading[channel]);
+          if (history[channel].length > 60) history[channel].shift();
+          draw(channel);
+        }
+        timestamp.textContent = 'Last sample ' + new Date(reading.receivedAt * 1000).toLocaleTimeString();
+        document.querySelector('#motion-status').textContent = reading.motion
+          ? reading.motion.model + ' · I²C address ' + reading.motion.address + ' · SDA GPIO21 · SCL GPIO22'
+          : reading.motionStatus || 'Motion sensor unavailable';
+        for (const measurement of ['acceleration', 'gyroscope']) {
+          document.querySelectorAll('#' + measurement + ' td').forEach((cell, index) => {
+            cell.textContent = reading.motion ? reading.motion[measurement][index].toFixed(2) : '—';
+          });
+        }
+        document.querySelector('#adxl-status').textContent = reading.adxl
+          ? 'ADXL345 · I²C address ' + reading.adxl.address
+          : reading.adxlStatus || 'ADXL345 unavailable';
+        document.querySelectorAll('#adxl-acceleration td').forEach((cell, index) => {
+          cell.textContent = reading.adxl ? reading.adxl.acceleration[index].toFixed(3) : '—';
+        });
+        const time = reading.receivedAt;
+        const axesByChart = {
+          mpu: reading.motion?.acceleration,
+          adxl: reading.adxl?.acceleration,
+          gyro: reading.motion?.gyroscope,
+        };
+        for (const [name, {samples}] of Object.entries(motionCharts)) {
+          if (time < latestMotionTime) samples.length = 0;
+          if (axesByChart[name]) samples.push({time, axes: axesByChart[name]});
+          while (samples.length && time - samples[0].time > motionWindow) samples.shift();
+        }
+        latestMotionTime = time;
+        drawMotionCharts();
+      }
+    }
+  } catch {
+    status.textContent = 'Dashboard connection lost';
+    status.dataset.live = 'false';
+  } finally {
+    setTimeout(refresh, 500);
+  }
+}
+addEventListener('resize', () => {
+  channels.forEach(draw);
+  drawMotionCharts();
+});
+channels.forEach(draw);
+drawMotionCharts();
+refresh();
+</script>
+</body>
+</html>
